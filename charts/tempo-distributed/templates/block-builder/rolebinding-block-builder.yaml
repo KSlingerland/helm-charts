@@ -1,0 +1,18 @@
+{{- if and .Values.blockBuilder.enabled .Values.rollout_operator.enabled (include "live-store.delayedDownscale" (dict "ctx" .)) }}
+{{- $dict := dict "ctx" . "component" "block-builder" }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "tempo.resourceName" $dict }}-rollout-operator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tempo.labels" $dict | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "tempo.resourceName" $dict }}-rollout-operator
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "tempo.rolloutOperatorServiceAccountName" (dict "ctx" .) }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

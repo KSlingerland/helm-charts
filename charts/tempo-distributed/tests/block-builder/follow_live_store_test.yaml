@@ -1,0 +1,165 @@
+# $schema: https://raw.githubusercontent.com/helm-unittest/helm-unittest/refs/heads/main/schema/helm-testsuite.json
+suite: block-builder follows the live-stores
+templates:
+  - block-builder/statefulset-block-builder.yaml
+  - block-builder/role-block-builder.yaml
+  - block-builder/rolebinding-block-builder.yaml
+  - configmap-tempo.yaml
+set:
+  rollout_operator.enabled: true
+  liveStore.replicas: 4
+  liveStore.zoneAwareReplication.enabled: true
+  liveStore.zoneAwareReplication.delayedDownscale.enabled: true
+
+tests:
+  - it: keeps its own replicas and update strategy without the delayed downscale
+    template: block-builder/statefulset-block-builder.yaml
+    set:
+      blockBuilder.replicas: 2
+      liveStore.zoneAwareReplication.delayedDownscale.enabled: false
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 2
+      - notExists:
+          path: metadata.labels["rollout-group"]
+      - notExists:
+          path: metadata.annotations
+      - equal:
+          path: spec.updateStrategy.rollingUpdate.partition
+          value: 0
+
+  - it: follows the StatefulSet of the first zone
+    template: block-builder/statefulset-block-builder.yaml
+    set:
+      liveStore.zoneAwareReplication.zones:
+        - name: zone-x
+        - name: zone-y
+    asserts:
+      - equal:
+          path: metadata.annotations["grafana.com/rollout-mirror-replicas-from-resource-name"]
+          value: RELEASE-NAME-tempo-live-store-zone-x
+      - equal:
+          path: metadata.annotations["grafana.com/rollout-mirror-replicas-from-resource-kind"]
+          value: StatefulSet
+      - equal:
+          path: metadata.annotations["grafana.com/rollout-mirror-replicas-from-resource-api-version"]
+          value: apps/v1
+      - equal:
+          path: metadata.annotations["grafana.com/rollout-mirror-replicas-from-resource-write-back"]
+          value: "false"
+
+  - it: joins the rollout-operator with the OnDelete update strategy
+    template: block-builder/statefulset-block-builder.yaml
+    set:
+      blockBuilder.maxUnavailable: 2
+    asserts:
+      - equal:
+          path: metadata.labels["rollout-group"]
+          value: block-builder
+      - equal:
+          path: metadata.annotations["rollout-max-unavailable"]
+          value: "2"
+      - equal:
+          path: spec.updateStrategy.type
+          value: OnDelete
+      - notExists:
+          path: spec.updateStrategy.rollingUpdate
+
+  - it: keeps the annotations of blockBuilder.annotations
+    template: block-builder/statefulset-block-builder.yaml
+    set:
+      blockBuilder.annotations:
+        team: tracing
+    asserts:
+      - equal:
+          path: metadata.annotations.team
+          value: tracing
+      - exists:
+          path: metadata.annotations["grafana.com/rollout-mirror-replicas-from-resource-name"]
+
+  - it: starts at liveStore.replicas and ignores blockBuilder.replicas
+    template: block-builder/statefulset-block-builder.yaml
+    set:
+      blockBuilder.replicas: 2
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 4
+
+  - it: keeps the replicas of an existing block-builder, the rollout-operator changes them
+    template: block-builder/statefulset-block-builder.yaml
+    kubernetesProvider:
+      scheme:
+        apps/v1/StatefulSet:
+          gvr:
+            group: apps
+            version: v1
+            resource: statefulsets
+          namespaced: true
+      objects:
+        - apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: RELEASE-NAME-tempo-block-builder
+            namespace: NAMESPACE
+          spec:
+            replicas: "5"
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 5
+
+  - it: lets the rollout-operator read the scale of the first zone only
+    template: block-builder/role-block-builder.yaml
+    asserts:
+      - isKind:
+          of: Role
+      - equal:
+          path: rules
+          value:
+            - apiGroups:
+                - apps
+              resources:
+                - statefulsets/scale
+              resourceNames:
+                - RELEASE-NAME-tempo-live-store-zone-a
+              verbs:
+                - get
+
+  - it: binds the Role to the service account of the rollout-operator
+    template: block-builder/rolebinding-block-builder.yaml
+    asserts:
+      - equal:
+          path: roleRef.name
+          value: RELEASE-NAME-tempo-block-builder-rollout-operator
+      - equal:
+          path: subjects[0].name
+          value: RELEASE-NAME-rollout-operator
+
+  - it: follows a fullnameOverride of the rollout-operator
+    template: block-builder/rolebinding-block-builder.yaml
+    set:
+      rollout_operator.fullnameOverride: rollout
+    asserts:
+      - equal:
+          path: subjects[0].name
+          value: rollout
+
+  - it: follows a service account name of the rollout-operator
+    template: block-builder/rolebinding-block-builder.yaml
+    set:
+      rollout_operator.serviceAccount.name: custom
+    asserts:
+      - equal:
+          path: subjects[0].name
+          value: custom
+
+  - it: renders no RBAC for a rollout-operator managed outside the chart
+    template: block-builder/role-block-builder.yaml
+    set:
+      rollout_operator.enabled: false
+      liveStore.zoneAwareReplication.rolloutOperatorManagedExternally: true
+    asserts:
+      - hasDocuments:
+          count: 0

@@ -102,3 +102,85 @@ podAntiAffinity:
 {}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Whether the live-stores scale down through the delayed-downscale mechanism of
+the rollout-operator. Renders "true" or nothing.
+
+Params:
+  ctx = root context ($)
+*/}}
+{{- define "live-store.delayedDownscale" -}}
+{{- $liveStore := .ctx.Values.liveStore -}}
+{{- $zoneAware := $liveStore.zoneAwareReplication | default dict -}}
+{{- if and $liveStore.enabled $zoneAware.enabled (dig "delayedDownscale" "enabled" false $zoneAware) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+Name of the ReplicaTemplate that holds the live-store count for every zone.
+
+Params:
+  ctx = root context ($)
+*/}}
+{{- define "live-store.replicaTemplateName" -}}
+{{- include "tempo.resourceName" (dict "ctx" .ctx "component" "live-store") -}}
+{{- end -}}
+
+{{/*
+Name of the StatefulSet of the first zone in liveStore.zoneAwareReplication.zones.
+It writes the replicas back to the ReplicaTemplate, and the block-builders follow it.
+
+Params:
+  ctx = root context ($)
+*/}}
+{{- define "live-store.firstZoneStatefulSetName" -}}
+{{- $zone := first .ctx.Values.liveStore.zoneAwareReplication.zones -}}
+{{- include "tempo.resourceName" (dict "ctx" .ctx "component" "live-store" "rolloutZoneName" $zone.name) -}}
+{{- end -}}
+
+{{/*
+spec.replicas for a StatefulSet whose replicas the rollout-operator owns: the
+current value in the cluster, so an upgrade never changes it, or the default
+when the StatefulSet does not exist yet or the chart renders offline.
+
+Params:
+  ctx     = root context ($)
+  name    = name of the StatefulSet
+  default = replicas for a new StatefulSet
+*/}}
+{{- define "tempo.rolloutOperatorOwnedReplicas" -}}
+{{- $current := lookup "apps/v1" "StatefulSet" .ctx.Release.Namespace .name -}}
+{{- if hasKey (dig "spec" dict $current) "replicas" -}}
+{{- int $current.spec.replicas -}}
+{{- else -}}
+{{- int .default -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Name of the service account of the bundled rollout-operator, the same as the
+rollout-operator.serviceAccountName template of the subchart.
+
+Params:
+  ctx = root context ($)
+*/}}
+{{- define "tempo.rolloutOperatorServiceAccountName" -}}
+{{- $rolloutOperator := .ctx.Values.rollout_operator -}}
+{{- $serviceAccount := $rolloutOperator.serviceAccount | default dict -}}
+{{- if and (hasKey $serviceAccount "create") (not $serviceAccount.create) -}}
+{{- default "default" $serviceAccount.name -}}
+{{- else if $serviceAccount.name -}}
+{{- $serviceAccount.name -}}
+{{- else if $rolloutOperator.fullnameOverride -}}
+{{- $rolloutOperator.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $name := default "rollout-operator" $rolloutOperator.nameOverride -}}
+{{- if contains $name .ctx.Release.Name -}}
+{{- .ctx.Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- printf "%s-%s" .ctx.Release.Name $name | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

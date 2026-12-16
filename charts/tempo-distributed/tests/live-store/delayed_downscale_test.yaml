@@ -1,0 +1,156 @@
+# $schema: https://raw.githubusercontent.com/helm-unittest/helm-unittest/refs/heads/main/schema/helm-testsuite.json
+suite: live-store delayed downscale
+templates:
+  - live-store/statefulset-live-store.yaml
+  - live-store/replicatemplate-live-store.yaml
+  - configmap-tempo.yaml
+set:
+  rollout_operator.enabled: true
+  liveStore.replicas: 4
+  liveStore.zoneAwareReplication.enabled: true
+  liveStore.zoneAwareReplication.delayedDownscale.enabled: true
+
+tests:
+  - it: renders no ReplicaTemplate when the delayed downscale is off
+    template: live-store/replicatemplate-live-store.yaml
+    set:
+      liveStore.zoneAwareReplication.delayedDownscale.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no ReplicaTemplate without zone-awareness
+    template: live-store/replicatemplate-live-store.yaml
+    set:
+      liveStore.zoneAwareReplication.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: holds the live-stores per zone in a ReplicaTemplate
+    template: live-store/replicatemplate-live-store.yaml
+    asserts:
+      - isKind:
+          of: ReplicaTemplate
+      - isAPIVersion:
+          of: rollout-operator.grafana.com/v1
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-tempo-live-store
+      - equal:
+          path: spec.replicas
+          value: 4
+      - equal:
+          path: spec.labelSelector
+          value: app.kubernetes.io/instance=RELEASE-NAME,rollout-group=live-store
+
+  - it: makes every zone mirror the ReplicaTemplate
+    template: live-store/statefulset-live-store.yaml
+    asserts:
+      - equal:
+          path: metadata.annotations["grafana.com/rollout-mirror-replicas-from-resource-name"]
+          value: RELEASE-NAME-tempo-live-store
+      - equal:
+          path: metadata.annotations["grafana.com/rollout-mirror-replicas-from-resource-kind"]
+          value: ReplicaTemplate
+      - equal:
+          path: metadata.annotations["grafana.com/rollout-mirror-replicas-from-resource-api-version"]
+          value: rollout-operator.grafana.com/v1
+
+  - it: lets only the first zone write the replicas back
+    template: live-store/statefulset-live-store.yaml
+    asserts:
+      - notExists:
+          path: metadata.annotations["grafana.com/rollout-mirror-replicas-from-resource-write-back"]
+        documentIndex: 0
+      - equal:
+          path: metadata.annotations["grafana.com/rollout-mirror-replicas-from-resource-write-back"]
+          value: "false"
+        documentIndex: 1
+
+  - it: delays the scale-down and moves the partition to INACTIVE first
+    template: live-store/statefulset-live-store.yaml
+    set:
+      liveStore.zoneAwareReplication.delayedDownscale.delay: 1h
+    asserts:
+      - equal:
+          path: metadata.annotations["grafana.com/rollout-delayed-downscale"]
+          value: 1h
+      - equal:
+          path: metadata.annotations["grafana.com/rollout-prepare-delayed-downscale-url"]
+          value: http://pod:3200/live-store/prepare-partition-downscale
+
+  - it: points the prepare-downscale webhook at the endpoint that waits for INACTIVE
+    template: live-store/statefulset-live-store.yaml
+    asserts:
+      - equal:
+          path: metadata.labels["grafana.com/prepare-downscale"]
+          value: "true"
+      - equal:
+          path: metadata.annotations["grafana.com/prepare-downscale-http-path"]
+          value: live-store/prepare-downscale
+      - equal:
+          path: metadata.annotations["grafana.com/prepare-downscale-http-port"]
+          value: "3200"
+      - equal:
+          path: metadata.annotations["grafana.com/min-time-between-zones-downscale"]
+          value: "0"
+
+  - it: follows server.httpListenPort
+    template: live-store/statefulset-live-store.yaml
+    set:
+      server.httpListenPort: 3100
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: metadata.annotations["grafana.com/rollout-prepare-delayed-downscale-url"]
+          value: http://pod:3100/live-store/prepare-partition-downscale
+      - equal:
+          path: metadata.annotations["grafana.com/prepare-downscale-http-port"]
+          value: "3100"
+
+  - it: starts a new zone at liveStore.replicas
+    template: live-store/statefulset-live-store.yaml
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 4
+
+  - it: keeps the replicas of an existing zone, the rollout-operator changes them
+    template: live-store/statefulset-live-store.yaml
+    kubernetesProvider:
+      scheme:
+        apps/v1/StatefulSet:
+          gvr:
+            group: apps
+            version: v1
+            resource: statefulsets
+          namespaced: true
+      objects:
+        - apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: RELEASE-NAME-tempo-live-store-zone-a
+            namespace: NAMESPACE
+          spec:
+            replicas: "5"
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 5
+        documentIndex: 0
+      - equal:
+          path: spec.replicas
+          value: 4
+        documentIndex: 1
+
+  - it: leaves the flat StatefulSet alone without zone-awareness
+    template: live-store/statefulset-live-store.yaml
+    set:
+      liveStore.zoneAwareReplication.enabled: false
+      liveStore.zoneAwareReplication.delayedDownscale.enabled: false
+    asserts:
+      - notExists:
+          path: metadata.annotations["grafana.com/rollout-delayed-downscale"]
+      - notExists:
+          path: metadata.labels["grafana.com/prepare-downscale"]

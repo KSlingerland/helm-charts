@@ -680,12 +680,45 @@ Two limits follow from the same design:
   goes INACTIVE. This is safe, because every remaining zone still owns every
   partition, but do not combine it with a lower `liveStore.replicas` in one
   step.
-- The chart does not configure the delayed-downscale mechanism of the
-  rollout-operator, which needs a `ReplicaTemplate` resource and the
-  mirror-replicas annotations. That mechanism is what lets the Tempo jsonnet
-  point the webhook at `live-store/prepare-downscale`, the endpoint that also
-  keeps the pod from re-creating its partition on start. Here the zone stagger
-  does that job instead.
+- `prepareDownscale` stops the pods right away. `delayedDownscale` below keeps
+  them until their partitions are drained, without a stagger between the zones.
+
+`delayedDownscale` is the mechanism of the Tempo jsonnet. The live-store count
+moves to a `ReplicaTemplate`, which every zone StatefulSet mirrors. On a lower
+`liveStore.replicas` the rollout-operator calls
+`live-store/prepare-partition-downscale` on every live-store that goes away,
+which moves its partition to INACTIVE. Once `delay` has passed it removes those
+live-stores in every zone, and the webhook checks through
+`live-store/prepare-downscale` that their partitions are INACTIVE. That endpoint
+also keeps the pod from re-creating its partition on start. The upgrade that
+lowers `liveStore.replicas` succeeds right away:
+
+```yaml
+liveStore:
+  zoneAwareReplication:
+    delayedDownscale:
+      enabled: true
+      delay: 35m
+```
+
+The block-builders follow the live-stores of the first zone, so the
+block-builder of a retired partition only goes away after the delay, once it
+has written that partition to the backend. They join the rollout-operator with
+the `OnDelete` update strategy, `blockBuilder.maxUnavailable` limits their
+rollout, and `blockBuilder.replicas` is ignored. A scale-up is one upgrade as
+well: the zones and the block-builders follow the `ReplicaTemplate` up.
+
+The rollout-operator owns `spec.replicas` of the zone StatefulSets and the
+block-builder StatefulSet. The chart renders the value it finds in the cluster
+with `lookup`, so an upgrade never changes it, and only renders
+`liveStore.replicas` on a new install. Tools that render without the cluster,
+such as Argo CD, must ignore `spec.replicas` of these StatefulSets.
+
+The bundled rollout-operator gets a Role to read the scale of the first zone
+StatefulSet. With `rolloutOperatorManagedExternally`, grant its service account
+`get` on `statefulsets/scale` yourself. `delayedDownscale` needs the webhooks
+of the rollout-operator and the `ReplicaTemplate` CRD, which the bundled
+subchart installs, and `blockBuilder.config.partitions_per_instance: 1`.
 
 The webhook reaches the live-stores through the pod DNS names of the headless
 service, and it builds them with its own cluster domain, which defaults to

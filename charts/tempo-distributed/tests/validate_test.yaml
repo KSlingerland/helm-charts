@@ -327,3 +327,88 @@ tests:
     asserts:
       - hasDocuments:
           count: 0
+
+  - it: fails when the delayed downscale is used without zone-awareness
+    set:
+      ingest.kafka.address: kafka:9092
+      liveStore.zoneAwareReplication.delayedDownscale.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: delayedDownscale.enabled only applies to zone-aware live-stores
+
+  - it: fails when the delayed downscale is combined with prepareDownscale
+    set:
+      ingest.kafka.address: kafka:9092
+      rollout_operator.enabled: true
+      liveStore.zoneAwareReplication.enabled: true
+      liveStore.zoneAwareReplication.prepareDownscale.enabled: true
+      liveStore.zoneAwareReplication.delayedDownscale.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: cannot be combined with noDownscale or prepareDownscale.enabled
+
+  - it: fails when the delayed downscale is combined with noDownscale
+    set:
+      ingest.kafka.address: kafka:9092
+      rollout_operator.enabled: true
+      liveStore.zoneAwareReplication.enabled: true
+      liveStore.zoneAwareReplication.noDownscale: true
+      liveStore.zoneAwareReplication.delayedDownscale.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: cannot be combined with noDownscale or prepareDownscale.enabled
+
+  - it: fails when the delayed downscale has no delay
+    set:
+      ingest.kafka.address: kafka:9092
+      rollout_operator.enabled: true
+      liveStore.zoneAwareReplication.enabled: true
+      liveStore.zoneAwareReplication.delayedDownscale.enabled: true
+      liveStore.zoneAwareReplication.delayedDownscale.delay: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: delayedDownscale.delay is required
+
+  - it: fails when the delayed downscale runs without the rollout-operator webhooks
+    set:
+      ingest.kafka.address: kafka:9092
+      rollout_operator.enabled: true
+      rollout_operator.webhooks.enabled: false
+      liveStore.zoneAwareReplication.enabled: true
+      liveStore.zoneAwareReplication.podDisruptionBudget.enabled: false
+      liveStore.zoneAwareReplication.delayedDownscale.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: delayedDownscale.enabled needs the rollout-operator admission webhooks
+
+  - it: fails when block-builders own more than one partition with the delayed downscale
+    set:
+      ingest.kafka.address: kafka:9092
+      rollout_operator.enabled: true
+      liveStore.zoneAwareReplication.enabled: true
+      liveStore.zoneAwareReplication.delayedDownscale.enabled: true
+      blockBuilder.config.partitions_per_instance: 2
+    asserts:
+      - failedTemplate:
+          errorPattern: "partitions_per_instance: 1"
+
+  - it: fails when the cluster domain is not passed to the rollout-operator with the delayed downscale
+    set:
+      ingest.kafka.address: kafka:9092
+      global.clusterDomain: custom.local
+      rollout_operator.enabled: true
+      liveStore.zoneAwareReplication.enabled: true
+      liveStore.zoneAwareReplication.delayedDownscale.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: delayedDownscale.enabled builds live-store pod addresses
+
+  - it: accepts the delayed downscale
+    set:
+      ingest.kafka.address: kafka:9092
+      rollout_operator.enabled: true
+      liveStore.zoneAwareReplication.enabled: true
+      liveStore.zoneAwareReplication.delayedDownscale.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0

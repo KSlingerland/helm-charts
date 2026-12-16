@@ -42,6 +42,31 @@
 {{- fail (printf "liveStore.zoneAwareReplication.prepareDownscale.enabled builds live-store pod addresses from the cluster domain of the rollout-operator, which defaults to cluster.local and does not follow global.clusterDomain. Add \"%s\" to rollout_operator.extraArgs, or the webhook rejects every scale-down." $clusterDomainArg) }}
 {{- end }}
 {{- end }}
+{{- $delayedDownscale := $zoneAware.delayedDownscale | default dict }}
+{{- if $delayedDownscale.enabled }}
+{{- if not $zoneAware.enabled }}
+{{- fail "liveStore.zoneAwareReplication.delayedDownscale.enabled only applies to zone-aware live-stores. Set liveStore.zoneAwareReplication.enabled to true, or remove this setting." }}
+{{- end }}
+{{- if or $zoneAware.noDownscale $prepareDownscale.enabled }}
+{{- fail "liveStore.zoneAwareReplication.delayedDownscale.enabled cannot be combined with noDownscale or prepareDownscale.enabled. delayedDownscale configures the prepare-downscale webhook itself. Keep one of them." }}
+{{- end }}
+{{- if not $delayedDownscale.delay }}
+{{- fail "liveStore.zoneAwareReplication.delayedDownscale.delay is required, for example 35m." }}
+{{- end }}
+{{- if and .Values.rollout_operator.enabled (not .Values.rollout_operator.webhooks.enabled) }}
+{{- fail "liveStore.zoneAwareReplication.delayedDownscale.enabled needs the rollout-operator admission webhooks, which rollout_operator.webhooks.enabled turns off. The prepare-downscale webhook removes the live-stores once the delay has passed, and the subchart only grants the rollout-operator access to ReplicaTemplates with the webhooks on." }}
+{{- end }}
+{{- if and .Values.blockBuilder.enabled (ne (int (dig "config" "partitions_per_instance" 1 .Values.blockBuilder)) 1) }}
+{{- fail "liveStore.zoneAwareReplication.delayedDownscale.enabled makes the block-builders follow the live-stores one to one, which needs blockBuilder.config.partitions_per_instance: 1." }}
+{{- end }}
+{{- if and (ne .Values.global.clusterDomain "cluster.local") (not $zoneAware.rolloutOperatorManagedExternally) }}
+{{- $clusterDomainArg := printf "-cluster-domain=%s" .Values.global.clusterDomain }}
+{{- $extraArgs := join " " (.Values.rollout_operator.extraArgs | default list) }}
+{{- if not (or (contains $clusterDomainArg $extraArgs) (contains (printf "-cluster-domain %s" .Values.global.clusterDomain) $extraArgs)) }}
+{{- fail (printf "liveStore.zoneAwareReplication.delayedDownscale.enabled builds live-store pod addresses from the cluster domain of the rollout-operator, which defaults to cluster.local and does not follow global.clusterDomain. Add \"%s\" to rollout_operator.extraArgs, or the scale-down never starts." $clusterDomainArg) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- range $section := list "memcached" "memcachedBloom" "memcachedParquetFooter" "memcachedFrontendSearch" "memcachedParquetPage" }}
 {{- $memcached := index $.Values $section | default dict }}

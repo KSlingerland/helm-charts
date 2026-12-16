@@ -1426,9 +1426,34 @@ liveStore:
       # -- Endpoint the webhook calls on every live-store that goes away. Must
       # accept a POST while the partition is still ACTIVE.
       # `live-store/prepare-downscale` does not: it answers 409 until the
-      # partition is INACTIVE, so it needs the delayed-downscale mechanism of
-      # the rollout-operator, which this chart does not configure.
+      # partition is INACTIVE, so it needs `delayedDownscale` instead.
       httpPath: live-store/prepare-partition-downscale
+    # Delayed scale-down through the rollout-operator, as in the Tempo jsonnet.
+    # The live-store count moves to a ReplicaTemplate, which the zone
+    # StatefulSets mirror. On a lower `liveStore.replicas` the rollout-operator
+    # moves the partitions of the live-stores that go away to INACTIVE, and
+    # removes those live-stores in every zone once `delay` has passed. The
+    # block-builders follow the live-stores of the first zone, so the
+    # block-builder of a retired partition stays until that partition is
+    # drained. A scale-down is one `helm upgrade` that does not fail.
+    #
+    # The rollout-operator then owns `spec.replicas` of the zone StatefulSets
+    # and the block-builder StatefulSet. The chart renders the current value,
+    # read with `lookup`, and only falls back to `liveStore.replicas` on a new
+    # install. Tools that render without access to the cluster, such as Argo
+    # CD, must ignore `spec.replicas` of these StatefulSets.
+    #
+    # Cannot be combined with `prepareDownscale.enabled` or `noDownscale`. Needs
+    # the rollout-operator webhooks and the ReplicaTemplate CRD, and
+    # `blockBuilder.config.partitions_per_instance: 1`. `blockBuilder.replicas`
+    # is ignored.
+    delayedDownscale:
+      # -- Enable the delayed scale-down
+      enabled: false
+      # -- Time between moving a partition to INACTIVE and removing its
+      # live-stores. Must be longer than the period a live-store still serves
+      # recent traces. The Tempo jsonnet uses 35m.
+      delay: 35m
     # Voluntary evictions of zone-aware live-stores, through the
     # ZoneAwarePodDisruptionBudget of the rollout-operator. A native
     # PodDisruptionBudget counts pods, so it cannot tell that the same pod

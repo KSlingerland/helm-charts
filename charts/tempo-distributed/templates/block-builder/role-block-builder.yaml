@@ -1,0 +1,20 @@
+{{- if and .Values.blockBuilder.enabled .Values.rollout_operator.enabled (include "live-store.delayedDownscale" (dict "ctx" .)) }}
+{{- $dict := dict "ctx" . "component" "block-builder" }}
+{{- /* The bundled rollout-operator reads the scale subresource of the StatefulSet the block-builders follow */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "tempo.resourceName" $dict }}-rollout-operator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tempo.labels" $dict | nindent 4 }}
+rules:
+  - apiGroups:
+      - apps
+    resources:
+      - statefulsets/scale
+    resourceNames:
+      - {{ include "live-store.firstZoneStatefulSetName" (dict "ctx" .) }}
+    verbs:
+      - get
+{{- end }}

@@ -1,5 +1,6 @@
 {{- if .Values.blockBuilder.enabled }}
 {{- $dict := dict "ctx" . "component" "block-builder" "memberlist" true -}}
+{{- $followLiveStores := include "live-store.delayedDownscale" (dict "ctx" .) -}}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -10,12 +11,28 @@ metadata:
     {{- with .Values.blockBuilder.labels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
-  {{- with .Values.blockBuilder.annotations }}
+    {{- if $followLiveStores }}
+    rollout-group: block-builder
+    {{- end }}
+  {{- $annotations := deepCopy (.Values.blockBuilder.annotations | default dict) }}
+  {{- if $followLiveStores }}
+  {{- /* Follows the live-stores of the first zone, so a block-builder only goes away after the delayed downscale of its partition */}}
+  {{- $_ := set $annotations "grafana.com/rollout-mirror-replicas-from-resource-api-version" "apps/v1" }}
+  {{- $_ := set $annotations "grafana.com/rollout-mirror-replicas-from-resource-kind" "StatefulSet" }}
+  {{- $_ := set $annotations "grafana.com/rollout-mirror-replicas-from-resource-name" (include "live-store.firstZoneStatefulSetName" (dict "ctx" .)) }}
+  {{- $_ := set $annotations "grafana.com/rollout-mirror-replicas-from-resource-write-back" "false" }}
+  {{- $_ := set $annotations "rollout-max-unavailable" (.Values.blockBuilder.maxUnavailable | toString) }}
+  {{- end }}
+  {{- with $annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
+  {{- if $followLiveStores }}
+  replicas: {{ include "tempo.rolloutOperatorOwnedReplicas" (dict "ctx" . "name" (include "tempo.resourceName" $dict) "default" .Values.liveStore.replicas) }}
+  {{- else }}
   replicas: {{ .Values.blockBuilder.replicas }}
+  {{- end }}
   revisionHistoryLimit: {{ .Values.tempo.revisionHistoryLimit }}
   selector:
     matchLabels:
@@ -23,7 +40,12 @@ spec:
   serviceName: {{ include "tempo.governingServiceName" (dict "ctx" $ "component" "block-builder") }}
   podManagementPolicy: Parallel
   updateStrategy:
+    {{- if $followLiveStores }}
+    {{- /* The rollout-operator only handles OnDelete StatefulSets in a rollout group */}}
+    type: OnDelete
+    {{- else }}
     {{- toYaml .Values.blockBuilder.statefulStrategy | nindent 4 }}
+    {{- end }}
   template:
     {{- include "tempo.podTemplate" (dict "ctx" $ "component" .Values.blockBuilder "target" "block-builder") | nindent 4 }}
 {{- end }}

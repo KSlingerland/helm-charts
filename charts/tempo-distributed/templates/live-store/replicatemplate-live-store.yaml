@@ -1,0 +1,14 @@
+{{- if include "live-store.delayedDownscale" (dict "ctx" $) }}
+{{- $dict := dict "ctx" . "component" "live-store" }}
+apiVersion: rollout-operator.grafana.com/v1
+kind: ReplicaTemplate
+metadata:
+  name: {{ include "live-store.replicaTemplateName" (dict "ctx" .) }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tempo.labels" $dict | nindent 4 }}
+spec:
+  {{- /* Live-stores per zone, every zone StatefulSet mirrors it */}}
+  replicas: {{ .Values.liveStore.replicas }}
+  labelSelector: {{ printf "app.kubernetes.io/instance=%s,rollout-group=live-store" .Release.Name | quote }}
+{{- end }}
